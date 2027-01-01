@@ -4,6 +4,7 @@ import sys
 import os
 
 from dataclasses import dataclass
+from configparser import ConfigParser
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ class ConfigField:
 	ini_key: str
 	env_key: str
 	default_value: Any
-	parse: Callable[[str, Any], Any]
+	parse: Callable[[ConfigParser, ConfigField], Any]
 	validate: Callable[[Any], str | None] | None = None
 
 
@@ -33,14 +34,14 @@ def _str_to_list(value: str):
 	return [i.strip() for i in value.split(",")]
 
 
-def _parse_str_list(value: str | None, default: str) -> list[str]:
-	if value is None: return _str_to_list(default)
-	return _str_to_list(value)
+def _parse_str_list(parser: ConfigParser, cf: ConfigField) -> list[str]:
+	if not parser.has_section(cf.ini_section): return _str_to_list(cf.default_value)
+	return _str_to_list(parser.get(cf.ini_section, cf.ini_key, fallback=cf.default_value))
 
 
-def _parse_int(value: str | None, default: int) -> int:
-	if value is None: return default
-	return int(value)
+def _parse_int(parser: ConfigParser, cf: ConfigField) -> int:
+	if not parser.has_section(cf.ini_section): return int(cf.default_value)
+	return parser.getint(cf.ini_section, cf.ini_key, fallback=cf.default_value)
 
 
 def _non_empty_str(value: str) -> str | None:
@@ -95,11 +96,10 @@ def load_config(
 	config_path: Path | None = None,
 	config_schema: tuple[ConfigField, ...] = CONFIG_SCHEMA,
 ) -> dict[str, Any]:
-
 	resolved_config_path = _resolve_config_path(config_path)
 
 	try:
-		parser = configparser.ConfigParser()
+		parser = ConfigParser()
 		values: dict[str, Any] = {}
 		problems: list[str] = []
 
@@ -107,7 +107,7 @@ def load_config(
 			parser.read(resolved_config_path, encoding="utf-8")
 
 		for cf in config_schema:
-			value = cf.parse(parser.get(cf.ini_section, cf.ini_key), cf.default_value)
+			value = cf.parse(parser, cf)
 			values[cf.env_key] = value
 
 			if cf.validate is None: continue
