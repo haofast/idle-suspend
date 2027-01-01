@@ -1,0 +1,15 @@
+[Unit]
+Description=Network Idle Suspend
+After=network.target
+
+[Service]
+Type=simple
+Environment="IDLE_SUSPEND_CONFIG=/etc/idle-suspend.conf"
+ExecStart=/usr/local/bin/idle-suspend
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
