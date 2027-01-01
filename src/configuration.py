@@ -1,128 +1,120 @@
-#!/usr/bin/env python3
-import configparser
-import sys
 import os
+import sys
+import configparser
 
-from dataclasses import dataclass
 from configparser import ConfigParser
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 
 DEFAULT_CONFIG_PATH = Path("/etc/idle-suspend.conf")
 
 
 def _resolve_config_path(config_path: Path | None = None) -> Path:
-	if config_path is not None: return config_path
+	if config_path: return config_path
 	env_path = os.environ.get("IDLE_SUSPEND_CONFIG")
 	if env_path: return Path(env_path)
 	return DEFAULT_CONFIG_PATH
 
 
-@dataclass(frozen=True)
-class ConfigField:
-	ini_section: str
-	ini_key: str
-	env_key: str
-	default_value: Any
-	parse: Callable[[ConfigParser, ConfigField], Any]
-	validate: Callable[[Any], str | None] | None = None
+def _read_str_list(
+	ctx: ConfigRuntimeCtx,
+	ini_section: str,
+	ini_key: str,
+	default_value: list[str],
+	predicate_fn: Callable[[list[str]], bool] | None = None,
+	predicate_msg: str = "invalid string list value",
+) -> list[str]:
+	if not ctx.parser.has_section(ini_section): return default_value
+	content = ctx.parser.get(ini_section, ini_key, fallback=",".join(default_value))
+	values = [value.strip() for value in content.split(",")]
 
-
-def _str_to_list(value: str):
-	return [i.strip() for i in value.split(",")]
-
-
-def _parse_str_list(parser: ConfigParser, cf: ConfigField) -> list[str]:
-	if not parser.has_section(cf.ini_section): return _str_to_list(cf.default_value)
-	return _str_to_list(parser.get(cf.ini_section, cf.ini_key, fallback=cf.default_value))
-
-
-def _parse_int(parser: ConfigParser, cf: ConfigField) -> int:
-	if not parser.has_section(cf.ini_section): return int(cf.default_value)
-	return parser.getint(cf.ini_section, cf.ini_key, fallback=cf.default_value)
-
-
-def _non_empty_str(value: str) -> str | None:
-	return None if value else "must not be empty"
-
-
-def _non_negative_int(value: int) -> str | None:
-	return None if value >= 0 else "must be >= 0"
-
-
-def _positive_int(value: int) -> str | None:
-	return None if value > 0 else "must be > 0"
-
-
-CONFIG_SCHEMA: tuple[ConfigField, ...] = (
-	ConfigField(
-		ini_section="monitor",
-		ini_key="Interfaces",
-		env_key="INTERFACES",
-		default_value="",
-		parse=_parse_str_list,
-		validate=_non_empty_str,
-	),
-	ConfigField(
-		ini_section="monitor",
-		ini_key="TrafficThresholdBytes",
-		env_key="TRAFFIC_THRESHOLD_BYTES",
-		default_value=100 * 1024,
-		parse=_parse_int,
-		validate=_non_negative_int,
-	),
-	ConfigField(
-		ini_section="monitor",
-		ini_key="IdleTimeoutSeconds",
-		env_key="IDLE_TIMEOUT_SECONDS",
-		default_value=10 * 60,
-		parse=_parse_int,
-		validate=_positive_int,
-	),
-	ConfigField(
-		ini_section="monitor",
-		ini_key="CheckIntervalSeconds",
-		env_key="CHECK_INTERVAL_SECONDS",
-		default_value=10,
-		parse=_parse_int,
-		validate=_positive_int,
-	),
-)
-
-
-def load_config(
-	config_path: Path | None = None,
-	config_schema: tuple[ConfigField, ...] = CONFIG_SCHEMA,
-) -> dict[str, Any]:
-	resolved_config_path = _resolve_config_path(config_path)
-
-	try:
-		parser = ConfigParser()
-		values: dict[str, Any] = {}
-		problems: list[str] = []
-
-		if resolved_config_path.exists():
-			parser.read(resolved_config_path, encoding="utf-8")
-
-		for cf in config_schema:
-			value = cf.parse(parser, cf)
-			values[cf.env_key] = value
-
-			if cf.validate is None: continue
-			problem = cf.validate(value)
-
-			if problem is None: continue
-			problems.append(f"{cf.ini_key} {problem}")
-
-	except (configparser.Error, ValueError) as exc:
-		print(f"Error reading {resolved_config_path}: {exc}", file=sys.stderr)
-		raise SystemExit(2) from exc
-
-	if problems:
-		for err in problems:
-			print(f"Invalid configuration in {resolved_config_path}: {err}", file=sys.stderr)
-		raise SystemExit(2)
-
+	if (predicate_fn and not predicate_fn(values)):
+		ctx.problems.append(f"[{ini_section}] {ini_key} {predicate_msg}")
 	return values
+
+
+def _read_int(
+	ctx: ConfigRuntimeCtx,
+	ini_section: str,
+	ini_key: str,
+	default_value: int,
+	predicate_fn: Callable[[int], bool] | None = None,
+	predicate_msg: str = "invalid integer value",
+) -> int:
+	if not ctx.parser.has_section(ini_section): return default_value
+	value = ctx.parser.getint(ini_section, ini_key, fallback=default_value)
+
+	if predicate_fn and not predicate_fn(value):
+		ctx.problems.append(f"[{ini_section}] {ini_key} {predicate_msg}")
+	return value
+
+
+@dataclass
+class ConfigRuntimeCtx:
+	parser: ConfigParser
+	problems: list[str]
+
+
+@dataclass(frozen=True)
+class Config:
+	monitor: MonitorConfig
+
+	@classmethod
+	def from_file(cls, config_path: Path | None = None):
+		ctx = ConfigRuntimeCtx(parser=ConfigParser(), problems=[])
+		resolved_config_path = _resolve_config_path(config_path)
+
+		try:
+			if resolved_config_path.exists():
+				ctx.parser.read(resolved_config_path, encoding="utf-8")
+
+			monitor = MonitorConfig.from_parser(ctx)
+
+		except (configparser.Error, ValueError) as exc:
+			print(f"Error reading {resolved_config_path}: {exc}", file=sys.stderr)
+			raise SystemExit(2) from exc
+
+		if ctx.problems:
+			for err in ctx.problems: print(f"Invalid configuration: {err}", file=sys.stderr)
+			raise SystemExit(2)
+
+		return cls(monitor=monitor)
+
+
+@dataclass(frozen=True)
+class MonitorConfig:
+	interfaces: list[str]
+	traffic_threshold_bytes: int
+	idle_timeout_seconds: int
+	check_interval_seconds: int
+
+	@classmethod
+	def from_parser(cls, ctx: ConfigRuntimeCtx):
+		return cls(
+			interfaces=_read_str_list(
+				ctx=ctx,
+				ini_section="monitor",
+				ini_key="Interfaces",
+				default_value=[],
+			),
+			traffic_threshold_bytes=_read_int(
+				ctx=ctx,
+				ini_section="monitor",
+				ini_key="TrafficThresholdBytes",
+				default_value=102400,
+			),
+			idle_timeout_seconds=_read_int(
+				ctx=ctx,
+				ini_section="monitor",
+				ini_key="IdleTimeoutSeconds",
+				default_value=600,
+			),
+			check_interval_seconds=_read_int(
+				ctx=ctx,
+				ini_section="monitor",
+				ini_key="CheckIntervalSeconds",
+				default_value=10,
+			),
+		)

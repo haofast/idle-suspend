@@ -2,30 +2,26 @@
 import time
 import subprocess
 
-from configuration import load_config
+from configuration import Config
 from logger import log
 from metrics import get_active_users, get_total_network_bytes
 
 
 def main():
-	config = load_config()
-	INTERFACES= config["INTERFACES"]
-	TRAFFIC_THRESHOLD_BYTES = config["TRAFFIC_THRESHOLD_BYTES"]
-	IDLE_TIMEOUT_SECONDS = config["IDLE_TIMEOUT_SECONDS"]
-	CHECK_INTERVAL_SECONDS = config["CHECK_INTERVAL_SECONDS"]
+	config = Config.from_file()
 
-	remaining_time = IDLE_TIMEOUT_SECONDS
-	log(f"Idle-suspend daemon started. Timeout: {IDLE_TIMEOUT_SECONDS // 60} minutes.")
+	remaining_time = config.monitor.idle_timeout_seconds
+	log(f"Idle-suspend daemon started. Timeout: {config.monitor.idle_timeout_seconds // 60} minutes.")
 
-	last_bytes = get_total_network_bytes(INTERFACES)
+	last_bytes = get_total_network_bytes(config.monitor.interfaces)
 	last_time = time.time()
 
 	while True:
-		time.sleep(CHECK_INTERVAL_SECONDS)
+		time.sleep(config.monitor.check_interval_seconds)
 		current_time = time.time()
 		elapsed_interval = current_time - last_time
 
-		current_bytes = get_total_network_bytes(INTERFACES)
+		current_bytes = get_total_network_bytes(config.monitor.interfaces)
 		bytes_diff = current_bytes - last_bytes
 		cps = bytes_diff / elapsed_interval if elapsed_interval > 0 else 0
 
@@ -34,19 +30,19 @@ def main():
 
 		# 1. PAUSE CONDITION: Active user login
 		if len(get_active_users()) > 0:
-			if remaining_time != IDLE_TIMEOUT_SECONDS:
+			if remaining_time != config.monitor.idle_timeout_seconds:
 				log(f"Active user session detected. Pausing/Resetting countdown.")
-			remaining_time = IDLE_TIMEOUT_SECONDS  # Reset timer so it starts fresh when they log out
+			remaining_time = config.monitor.idle_timeout_seconds  # Reset timer so it starts fresh when they log out
 			continue
 
 		# 2. RESET CONDITION: Traffic exceeds threshold
-		if cps > TRAFFIC_THRESHOLD_BYTES:
+		if cps > config.monitor.traffic_threshold_bytes:
 			log(f"Traffic active ({int(cps / 1024)} KB/s). Resetting countdown timer.")
-			remaining_time = IDLE_TIMEOUT_SECONDS
+			remaining_time = config.monitor.idle_timeout_seconds
 			continue
 
 		# 3. COUNTDOWN CONDITION: System is idle
-		remaining_time -= CHECK_INTERVAL_SECONDS
+		remaining_time -= config.monitor.check_interval_seconds
 
 		# Optional: Print milestone updates every 5 minutes to avoid flooding system logs
 		if remaining_time % 300 == 0 or remaining_time <= 60:
@@ -58,8 +54,8 @@ def main():
 			subprocess.run(['systemctl', 'suspend'])
 
 			# Reset timer after the system wakes back up
-			remaining_time = IDLE_TIMEOUT_SECONDS
-			last_bytes = get_total_network_bytes(INTERFACES)
+			remaining_time = config.monitor.idle_timeout_seconds
+			last_bytes = get_total_network_bytes(config.monitor.interfaces)
 			last_time = time.time()
 
 
